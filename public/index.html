@@ -580,6 +580,7 @@ function connect(){
   else if(m.t==='reset'){T.value=m.v;prevLen=T.value.length;paint()}
   else if(m.t==='race')race(m);
   else if(m.t==='over'&&m.heat===shown){m.cancel?leave():result(m)}
+  else if(m.t==='renamed'){if(auth&&auth.t==='login'){auth.name=m.name;sessionStorage.setItem('a',JSON.stringify(auth))}}
   else if(m.t==='authfail'){sessionStorage.removeItem('a');auth=null}
   else if(m.t==='chatlog'){chatLog=m.log;drawChat()}
   else if(m.t==='chat'){chatLog.push(m.m);if(chatLog.length>100)chatLog.shift();if(tab==='c')drawChat();else if(document.body.className!=='racing')note(m.m.n+': '+m.m.m)}
@@ -620,7 +621,7 @@ function draw(){
  const keep=[...document.querySelectorAll('#page input')].map(i=>[i.id,i.value]),fid=document.activeElement&&document.activeElement.id;
  $('top').innerHTML=`<div class="brand"><b>BoTTs</b><small>Battle of the Typists</small></div>`+(S&&S.role?`<div class="who"><span class="chip">${esc(S.name)}</span><button onclick="openLook()" aria-label="Typing screen settings">${IC.look}</button><button onclick="logout()" aria-label="Log out">${IC.out}</button></div>`:'');
  if(!S){$('page').innerHTML=empty('Connecting…');return}
- if(!S.role){$('nav').hidden=true;$('live').innerHTML='';$('page').innerHTML=loginView();return}
+ if(!S.role){$('nav').hidden=true;$('live').innerHTML='';$('page').innerHTML=kingBanner()+loginView();return}
  const tabs=tabsFor();
  if(jump&&S.heats.some(x=>x.id===jump))tab='s';
  if(!tabs.some(t=>t[0]===tab))tab=tabs[0][0];
@@ -629,6 +630,7 @@ function draw(){
  const L=S.heats.filter(x=>x.live);
  $('live').innerHTML=L.length?`<div class="strip">${L.map(x=>`<button onclick="watch(${x.id})"><i class="dot"></i>Live · ${esc(x.title)}</button>`).join('')}</div>`:'';
  $('page').innerHTML=({h:home,s:sched,y:picksTab,t:tableTab,b:bracketTab,x:statsTab,c:chatTab,g:control,p:playersTab})[tab]();
+ if(tab===tabs[0][0])$('page').insertAdjacentHTML('afterbegin',kingBanner());
  keep.forEach(([id,v])=>{const e=$(id);if(e&&!e.value)e.value=v});
  for(const[id,v]of Object.entries(drafts)){const e=$(id);if(e)e.value=v}
  if(fid){const e=$(fid);if(e&&e.closest('#page'))e.focus()}
@@ -643,7 +645,7 @@ const watch=id=>{heat=id;send({t:'watch',heat:id})};
 /* ---------- cards ---------- */
 function mcard(x){
  const me=S.me,mine=x.players.some(p=>p.id===me);
- const pn=p=>{const tag=x.final&&x.done?x.pts[p.id]||0:x.ko&&x.players.length===2&&(x.done||x.winner)?x.wins[p.id]||0:'';return `<span class="pn${p.id===me?' me':''}${p.out?' out':''}${x.winner===p.id?' w':''}">${esc(p.name)}${tag!==''?`<em>${tag}</em>`:''}</span>`};
+ const pn=p=>{const tag=x.final&&x.done?x.pts[p.id]||0:x.ko&&x.players.length===2&&(x.done||x.winner)?x.wins[p.id]||0:'';return `<span class="pn${p.id===me?' me':''}${p.out?' out':''}${x.winner===p.id?' w':''}">${esc(p.name)}${isKing(p.name)?' <small>(reigning champion)</small>':''}${tag!==''?`<em>${tag}</em>`:''}</span>`};
  const body=!x.players.length?'<div class="tbd">Players to be decided</div>':x.players.length===2?`<div class="vs">${pn(x.players[0])}<i>VS</i>${pn(x.players[1])}</div>`:`<div class="roster">${x.players.map(pn).join('')}</div>`;
  const cd=['scheduled','postponed','called','between'].includes(x.status)&&x.at?`<small class="cd" data-at="${x.at}"></small>`:'';
  const when=x.at?`<div class="when"><div><b>${fmtD(x.at)}</b>${cd}</div><span>${fmtT(x.at)}</span></div>`:`<div class="when"><div><b>Time to be set</b></div></div>`;
@@ -738,6 +740,38 @@ const forfeit=(h,p)=>ask(`Forfeit ${nameOf(heatOf(h),p)}?\n\nThey are marked out
 const walkover=(h,p)=>ask(`Give ${nameOf(heatOf(h),p)} a walkover?\n\nTheir opponent is put out and ${nameOf(heatOf(h),p)} advances without racing. This cannot be undone.`,()=>act('walkover',{heat:h,id:p}));
 const restart=h=>ask('Restart this race?\n\nThe race in progress is discarded and nothing is saved from it. You will need to call the players and start again.',()=>act('restart',{heat:h}));
 
+/* ---------- champion, new tournament, previous players ---------- */
+const isKing=n=>!!S.king&&n.toLowerCase()===S.king.toLowerCase();
+const kingBanner=()=>S.king?`<div class="card" style="text-align:center;border-color:#ffc43d"><small>Reigning champion</small><h2 style="color:#ffc43d">${esc(S.king)}</h2></div>`:'';
+let newOpen=false;const sel=new Set();
+// Everyone who can be picked: earlier tournaments, plus (for a new tournament) the current players.
+function pool(withCurrent){
+ const m=new Map(),here=new Set((S.users||[]).map(u=>u.name.toLowerCase()));
+ for(const p of S.past||[])if(withCurrent||!here.has(p.name.toLowerCase()))m.set(p.name.toLowerCase(),{name:p.name,note:p.from.join(', ')});
+ if(withCurrent)for(const u of S.users||[]){const k=u.name.toLowerCase(),o=m.get(k);m.set(k,{name:u.name,note:[o&&o.note,S.title,u.dq&&'was disqualified'].filter(Boolean).join(', ')})}
+ return[...m.values()].sort((a,b)=>a.name.localeCompare(b.name));
+}
+const picker=L=>`<div class="row"><button class="sm" onclick="selAll(true)">Select all</button><button class="sm" onclick="selAll(false)">Clear</button></div>
+ <div class="picks">${L.map(p=>`<label class="opt"><input type="checkbox" data-n="${esc(p.name)}" ${sel.has(p.name)?'checked':''} onchange="this.checked?sel.add(this.dataset.n):sel.delete(this.dataset.n)"><span><b style="color:var(--text)">${esc(p.name)}${isKing(p.name)?' (reigning champion)':''}</b><small>${esc(p.note)}</small></span></label>`).join('')}</div>`;
+const selAll=on=>{document.querySelectorAll('.picks input').forEach(i=>{i.checked=on;on?sel.add(i.dataset.n):sel.delete(i.dataset.n)})};
+const toggleNew=()=>{newOpen=!newOpen;sel.clear();draw()};
+function newTourneyCard(){
+ const busy=S.heats.length>0&&!S.podium;
+ if(busy)newOpen=false;
+ if(!newOpen)return `<div class="card"><h2>${esc(S.title)}</h2><div class="act"><button class="go" ${busy?'disabled':''} onclick="toggleNew()">+ Add new tournament</button><small>${busy?'Available once this tournament has a champion, or after you cancel the plan.':'Saves the current players, then starts a fresh tournament.'}</small></div></div>`;
+ const L=pool(true);
+ return `<div class="card"><h2>New tournament</h2><div class="stack"><input id="tn" placeholder="Tournament name (optional)" maxlength="40">
+ <small>Tick the players to bring over. They keep their usernames and passwords. You can add more later in the Players tab.</small>${L.length?picker(L):'<small>No previous players yet.</small>'}
+ <div class="warn">The current heats, results, bracket, picks, replays and chat are erased. Take any screenshots first. Player names, passwords and the champion are kept.</div>
+ <div class="row"><button class="go" onclick="createNew()">Create tournament</button><button onclick="toggleNew()">Back</button></div></div></div>`;
+}
+// Names go in small batches because the server limits the size of one message.
+const sendNames=(a,x,names)=>{act(a,{...x,players:names.slice(0,50)});for(let i=50;i<names.length;i+=50)act('addpast',{players:names.slice(i,i+50)})};
+const createNew=()=>{const names=[...sel],name=val('tn');ask(`Create the new tournament with ${names.length} previous player${names.length===1?'':'s'}?\n\nThe current tournament is closed. This cannot be undone.`,()=>{sendNames('newt',{name},names);newOpen=false;sel.clear();draw()})};
+const addPrev=()=>{const names=[...sel];if(!names.length)return note('Tick at least one player');sendNames('addpast',{},names);sel.clear()};
+const renameP=id=>{const u=S.users.find(u=>u.id===id),n=u&&prompt('New username for '+u.name,u.name);if(n&&n.trim()!==u.name)act('rename',{id,name:n})};
+const delP=id=>ask('Delete this player?\n\nTheir login is removed for good. If a tournament is running, they also forfeit and their opponents advance. This cannot be undone.',()=>act('del',{id}));
+
 /* ---------- control (admin) ---------- */
 function control(){
  const np=(S.users||[]).filter(u=>!u.dq).length,has=S.heats.length>0,pre=S.heats.filter(x=>!x.ko),preDone=has&&pre.every(x=>x.status==='done'),fin=finalHeat(),times=has&&S.heats.every(x=>x.at);
@@ -767,7 +801,7 @@ function control(){
   if(S.podium)h+=`<div class="card"><h2>Champion</h2><div class="act"><button onclick="act('show')">Replay the show on every screen</button><small>Plays the full champion ceremony again on every connected device.</small></div></div>`;
  }
  h+=`<div class="card"><h2>Activity</h2>${(S.logs||[]).length?(S.logs||[]).map(l=>`<div class="row"><small>${new Date(l.t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</small><span>${esc(l.m)}</span></div>`).join(''):'<small>Nothing yet.</small>'}</div>`;
- return h;
+ return newTourneyCard()+h;
 }
 const planIt=()=>{const m=planMode,st=m==='auto'&&val('ps')?new Date(val('ps')).getTime():0;ask('Plan the tournament now?\n\nHeats and the bracket are built immediately and registration locks. To add a player later you must cancel the whole plan.',()=>act('plan',{mode:m,start:st,gap:+val('pg')||10}))};
 const resched=()=>{const v=val('rs');if(!v)return note('Choose a start time');ask('Reschedule every match that has not started?\n\nTimes you set by hand on those matches will be replaced.',()=>act('schedule',{start:new Date(v).getTime(),gap:+val('rg')||10}))};
@@ -781,8 +815,9 @@ function playersTab(){
  <div class="row"><input id="an" placeholder="Username" maxlength="16" ${d}><input id="ap" placeholder="Password (blank = automatic)" ${d}><button class="go" ${d} onclick="addP()">Add</button></div><small>Usernames are 2 to 16 letters, numbers or underscores. Leave the password blank and a short one is generated. Passwords stay visible to you below so you can resend them.</small></div>
  <div class="card"><h2>Logins (${U.length})</h2>
  <div class="act"><button onclick="copyAll()" ${U.length?'':'disabled'}>Copy all logins</button><small>Copies every username, password and the site link as one message, ready to paste.</small></div>
- <small><b>Copy</b> copies this player's username, password and the site link to send them one by one. <b>Reset password</b> replaces their password with a new random one (the old one stops working). <b>Disqualify</b> removes them from the tournament for good; they can no longer log in.</small>
- ${U.map(u=>`<div class="row"><b class="${u.dq?'out':''}">${esc(u.name)}</b><code>${esc(u.pw)}</code>${u.dq?'<span class="chip bad">Disqualified</span>':`<button class="sm" onclick="copyOne(${u.id})">Copy</button><button class="sm" onclick="resetP(${u.id})">Reset password</button><button class="sm danger" onclick="dqP(${u.id})">Disqualify</button>`}</div>`).join('')||'<small>No players yet.</small>'}</div>`;
+ <small><b>Copy</b> copies this player's username, password and the site link to send them one by one. <b>Reset password</b> replaces their password with a new random one (the old one stops working). <b>Rename</b> changes their username; the password stays the same. <b>Disqualify</b> removes them from the tournament but keeps them in this list. <b>Delete</b> removes their login and takes them off the list.</small>
+ ${U.map(u=>`<div class="row"><b class="${u.dq?'out':''}">${esc(u.name)}</b><code>${esc(u.pw)}</code>${u.dq?'<span class="chip bad">Disqualified</span>':`<button class="sm" onclick="copyOne(${u.id})">Copy</button><button class="sm" onclick="resetP(${u.id})">Reset password</button><button class="sm danger" onclick="dqP(${u.id})">Disqualify</button>`}<button class="sm" onclick="renameP(${u.id})">Rename</button><button class="sm danger" onclick="delP(${u.id})">Delete</button></div>`).join('')||'<small>No players yet.</small>'}</div>
+ ${!lock&&pool(false).length?`<div class="card"><h2>Players from previous tournaments</h2>${picker(pool(false))}<div class="act"><button class="go" onclick="addPrev()">Add selected</button></div></div>`:''}`;
 }
 const addP=()=>{act('add',{name:val('an'),pw:val('ap')});$('an').value='';$('ap').value=''};
 const loginText=u=>`Battle of the Typists\nUsername: ${u.name}\nPassword: ${u.pw}\nLink: ${location.origin}`;
