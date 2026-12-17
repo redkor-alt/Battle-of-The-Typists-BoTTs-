@@ -566,7 +566,7 @@ document.addEventListener('focusout',later);
 function go(o){auth=o;sessionStorage.setItem('a',JSON.stringify(o));send(o)}
 function connect(){
  if(window.__blocked)return;
- ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+(window.__touchDecl?'/?d=t':''));
+ ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/?'+(window.__touchDecl?'d=t&':'')+(location.hash==='#admin'?'a=1':''));
  seenAt=Date.now();
  ws.onopen=()=>{seenAt=Date.now();$('off').hidden=true;if(auth)send(auth);for(const p of Object.values(pending))send(p.m);if(heat)send({t:'watch',heat})};
  ws.onclose=()=>{lost();setTimeout(connect,1500)};
