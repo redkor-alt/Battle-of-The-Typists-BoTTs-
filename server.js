@@ -469,6 +469,7 @@ function admin(m){
   case'intro':{
    const f=S.heats.find(x=>x.final&&!x.ph);
    if(!f){err='The Grand Final is not drawn yet.';break}
+   if(S.podium){err='The Grand Final is already over.';break}
    const st=stats().players;
    all({t:'intro',list:f.players.map(id=>({name:P(id).name,path:history(id).filter(x=>x.k.includes(' vs ')&&!x.k.startsWith('Grand')),stat:st.find(x=>x.id===id)}))});
    tell('Finalist entrances played');break}
