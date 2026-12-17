@@ -445,7 +445,7 @@ setInterval(()=>{const now=Date.now();for(const[k,t]of tries)if(now-t.at>900000)
 wss.on('connection',(w,q)=>{
  w.mob=/Android|iPhone|iPod|iPad|Mobile|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile/i.test((q&&q.headers['user-agent'])||'')||/[?&]d=t\b/.test((q&&q.url)||'');
  w.fails=0;w.ip=String((q&&q.headers['x-forwarded-for'])||(q&&q.socket.remoteAddress)||'').split(',')[0].trim();
- if(w.mob)send(w,JSON.stringify(Object.assign(JSON.parse(JSON.stringify(base())),extra(w))));
+ if(w.mob||/[?&]a=1\b/.test((q&&q.url)||''))send(w,JSON.stringify(Object.assign(JSON.parse(JSON.stringify(base())),extra(w))));
  w.on('error',e=>console.error('socket',e.message));
  w.on('message',raw=>{try{
   let m;try{m=JSON.parse(raw)}catch{return}
