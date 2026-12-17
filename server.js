@@ -9,7 +9,7 @@ const dec=s=>{try{const b=Buffer.from(s,'base64'),d=crypto.createDecipheriv('aes
 const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
 const r1=v=>+(+v).toFixed(1);
 
-const fresh=()=>({seq:1,players:[],heats:[],results:[],used:[],plan:null,round:0,R:[],fin:[],ko:0,podium:null,prelim:null,muted:[],chatOff:false,picks:{},pn:{},reps:[],reps:[],look:null,reg:false});
+const fresh=()=>({seq:1,players:[],heats:[],results:[],used:[],plan:null,round:0,R:[],fin:[],ko:0,podium:null,prelim:null,muted:[],chatOff:false,picks:{},pn:{},reps:[],reps:[],look:null,reg:false,no:1,title:'',past:[]});
 let S=fresh(),db,chain=Promise.resolve();
 const live={},calls={};let chat=[],cid=1,logs=[];
 const RN={8:'Round of 16',4:'Quarterfinals',2:'Semifinals'};
@@ -24,7 +24,7 @@ const alive=h=>h.players.filter(i=>!h.out.includes(i));
 const online=id=>[...wss.clients].some(w=>w.pid===id&&w.readyState===1);
 const hn=h=>h.ko?(h.final||h.third?h.name:h.name+' '+h.no):'Heat '+h.no;
 const tell=m=>{logs.unshift({t:Date.now(),m});if(logs.length>40)logs.length=40};
-const taken=n=>S.players.some(p=>p.name.toLowerCase()===n.toLowerCase())||n.toLowerCase()===AUSER.toLowerCase();
+const taken=n=>S.players.some(p=>!p.gone&&p.name.toLowerCase()===n.toLowerCase())||n.toLowerCase()===AUSER.toLowerCase();
 const qualN=c=>c>=16?16:c>=8?8:c>=4?4:0;
 const status=h=>h.ph?'tbd':h.winner||(!h.ko&&(h.done>=3||(h.players.length&&!alive(h).length)))?'done':live[h.id]?'live':calls[h.id]?'called':h.done>0?'between':h.post?'postponed':h.at?'scheduled':'unset';
 
@@ -131,11 +131,12 @@ function plan(m){
  if(mode==='auto')schedule(start,gap);
  tell('Tournament planned: '+ids.length+' players, '+nh+' heat'+(nh>1?'s':'')+', knockouts from the '+(RN[n/2]||'')+' ('+mode+' schedule)');
 }
-function cancel(){
+function cancel(quiet){
  for(const id of Object.keys(live)){room(+id,{t:'over',heat:+id,res:[],cancel:1});delete live[id]}
  for(const k of Object.keys(calls))delete calls[k];
  S.heats=[];S.results=[];S.reps=[];for(const k in mem)delete mem[k];if(db)chain=chain.then(()=>db.query('DELETE FROM botts_rep')).catch(e=>console.error(e.message));S.picks={};S.pn={};S.plan=null;S.ko=0;S.round=0;S.R=[];S.fin=[];S.podium=null;S.prelim=null;
- chat=[];all({t:'chatlog',log:[]});tell('Plan cancelled. All heats, results and the bracket were erased. Players kept.');
+ S.players=S.players.filter(p=>!p.gone);delete S.crowned;
+ chat=[];all({t:'chatlog',log:[]});if(!quiet)tell('Plan cancelled. All heats, results and the bracket were erased. Players kept.');
 }
 
 /* ---------- knockouts ---------- */
@@ -205,6 +206,53 @@ function add(name,pw){
  if(taken(name))return 'That name is already taken.';
  const key=String(pw||'').trim().slice(0,40)||crypto.randomBytes(4).toString('hex');
  S.players.push({id:S.seq++,name,pw:enc(key)});tell(name+' registered');save();
+}
+
+/* ---------- players and tournaments ---------- */
+const low=s=>String(s).toLowerCase();
+function kick(p,why){wss.clients.forEach(w=>{if(w.pid!==p.id)return;send(w,{t:'authfail'});send(w,{t:'note',m:why});w.role='';w.pid=0})}
+function disqualify(p){p.dq=true;S.heats.slice().forEach(x=>{if(x.players.includes(p.id)&&!x.out.includes(p.id)){x.out.push(p.id);if(!live[x.id])settle(x)}})}
+// A player who is already in heats or results is hidden rather than removed, so the bracket stays intact.
+function remove(p){
+ const inUse=S.heats.some(h=>h.players.includes(p.id))||S.results.some(r=>r.p===p.id);
+ if(inUse){p.gone=true;disqualify(p)}else S.players=S.players.filter(x=>x!==p);
+ for(const pk of Object.values(S.picks))delete pk['p'+p.id];
+ kick(p,'Your account was deleted by the host.');tell(p.name+' deleted');
+}
+function rename(p,name){
+ name=String(name||'').trim();
+ if(!/^[\w ]{2,16}$/.test(name))return 'Use 2 to 16 letters, numbers or underscores.';
+ if(name===p.name)return;
+ if(low(name)!==low(p.name)&&taken(name))return 'That name is already taken.';
+ const old=p.name,swap=n=>low(n)===low(old)?name:n;
+ p.name=name;
+ for(const t of S.past){t.champion=t.champion&&swap(t.champion);t.players.forEach(x=>x.name=swap(x.name))}
+ S.muted=S.muted.map(n=>n===low(old)?low(name):n);
+ wss.clients.forEach(w=>w.pid===p.id&&send(w,{t:'renamed',name}));
+ tell(old+' renamed to '+name);
+}
+function pastPlayers(){
+ const m=new Map();
+ for(const t of S.past)for(const x of t.players){const k=low(x.name);m.set(k,{name:x.name,pw:x.pw,from:[...(m.get(k)?.from||[]),t.name]})}
+ return m;
+}
+function addPast(names){
+ if(S.plan)return 'A plan exists. Cancel the plan before adding players.';
+ const m=pastPlayers();let n=0;
+ for(const name of Array.isArray(names)?names:[]){
+  const x=m.get(low(name));if(!x||taken(x.name))continue;
+  S.players.push({id:S.seq++,name:x.name,pw:x.pw});n++}
+ if(n)tell(n+' previous player'+(n>1?'s':'')+' added');
+}
+function newTournament(m){
+ if(S.plan&&!S.podium)return 'The current tournament is not finished. Finish it or cancel the plan first.';
+ const roster=S.players.filter(p=>!p.gone).map(p=>({name:p.name,pw:p.pw}));
+ if(roster.length){S.past.push({no:S.no,name:S.title||'Tournament '+S.no,at:Date.now(),champion:S.podium?P(S.podium[0]).name:'',players:roster});S.no++}
+ S.players.forEach(p=>kick(p,'A new tournament has started. Log in again once you have been added.'));
+ cancel(true);S.players=[];S.reg=false;
+ S.title=String(m.name||'').replace(/\s+/g,' ').trim().slice(0,40);
+ tell('New tournament created: '+(S.title||'Tournament '+S.no));
+ addPast(m.players);
 }
 
 /* ---------- races ---------- */
@@ -339,13 +387,14 @@ function base(){
  const st=stats(),pod=S.podium?.map(i=>P(i).name);
  return{t:'state',now:Date.now(),ko:S.ko,plan:S.plan,qual:qualN(S.players.filter(p=>!p.dq).length),
   chat:chatOpen()&&!S.chatOff,chatOff:!!S.chatOff,podium:pod,champ:pod&&st.players.find(x=>x.name===pod[0]),
-  standings:standings(),stats:st,heats:S.heats.map(hv),emoji:EMOJI,reps:S.reps,pred:predictors(),look:S.look||null,reg:!!S.reg&&!S.plan};
+  standings:standings(),stats:st,heats:S.heats.map(hv),emoji:EMOJI,reps:S.reps,pred:predictors(),look:S.look||null,reg:!!S.reg&&!S.plan,
+  title:S.title||'Tournament '+S.no,king:S.podium?'':[...S.past].reverse().find(t=>t.champion)?.champion||''};
 }
 function extra(w){
  const x={role:w.role||'',me:w.pid||0,name:chatName(w)||''};
  if(w.pid){x.mine=S.results.filter(r=>r.p===w.pid).map(r=>({k:hn(H(r.h))+' · race '+(r.race+1),wpm:r1(r.wpm),acc:r1(r.acc),score:r1(r.score),f:!!r.f}));if(S.prelim)x.seed=S.prelim[w.pid]||0}
  {const k=vkey(w);if(k){x.picks={};for(const[hid,pk]of Object.entries(S.picks))if(pk[k])x.picks[hid]=pk[k]}}
- if(w.role==='admin'){x.users=S.players.map(p=>({id:p.id,name:p.name,pw:dec(p.pw),dq:!!p.dq}));x.logs=logs;x.muted=S.muted}
+ if(w.role==='admin'){x.users=S.players.filter(p=>!p.gone).map(p=>({id:p.id,name:p.name,pw:dec(p.pw),dq:!!p.dq}));x.past=[...pastPlayers().values()].map(({name,from})=>({name,from}));x.logs=logs;x.muted=S.muted}
  return x;
 }
 function send(w,o){if(w.readyState===1)w.send(typeof o==='string'?o:JSON.stringify(o))}
@@ -385,7 +434,11 @@ function admin(m){
  switch(m.a){
   case'add':return add(m.name,m.pw);
   case'reset':if(p){p.pw=enc(crypto.randomBytes(4).toString('hex'));tell('Password reset for '+p.name)}break;
-  case'dq':if(p&&!p.dq){p.dq=true;S.heats.slice().forEach(x=>{if(x.players.includes(p.id)&&!x.out.includes(p.id)){x.out.push(p.id);if(!live[x.id])settle(x)}});tell(p.name+' disqualified')}break;
+  case'dq':if(p&&!p.dq){disqualify(p);tell(p.name+' disqualified')}break;
+  case'del':if(p&&!p.gone)remove(p);break;
+  case'rename':if(p&&!p.gone)err=rename(p,m.name);break;
+  case'newt':err=newTournament(m);break;
+  case'addpast':err=addPast(m.players);break;
   case'plan':err=plan(m);break;
   case'cancel':cancel();break;
   case'schedule':{const st=+m.start,gap=Math.min(120,Math.max(1,+m.gap||10));
@@ -473,7 +526,7 @@ wss.on('connection',(w,q)=>{
   if(m.t==='admin'&&blocked(w.ip))return send(w,{t:'note',m:'Too many wrong admin attempts. Wait a few minutes and try again.'});
   if(m.t==='admin'){if(isAdmin(m.name,m.pw)){w.role='admin';w.pid=0;tries.delete(w.ip)}else{err='Wrong admin name or password.';bad=1;strike(w.ip)}}
   if(m.t==='login'){
-   const p=S.players.find(p=>p.name.toLowerCase()===String(m.name||'').trim().toLowerCase());
+   const p=S.players.find(p=>!p.gone&&p.name.toLowerCase()===String(m.name||'').trim().toLowerCase());
    if(p&&!p.dq&&dec(p.pw)===String(m.pw||'').trim()){w.role='player';w.pid=p.id;const L=Object.values(live).find(L=>L.r[p.id]);if(L)send(w,snap(L,p.id))}
    else{err=p&&p.dq?'This player has been disqualified.':'Wrong name or password.';bad=1}}
   if(m.t==='guest'){

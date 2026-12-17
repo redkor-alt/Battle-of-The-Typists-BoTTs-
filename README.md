@@ -20,6 +20,12 @@ The free Render service sleeps when idle; open the site a minute before the firs
 Players tab: add players (min 4) > Control tab: Plan the tournament (automatic or manual times) > Schedule tab: screenshot the match cards, then for each match Call players, wait for Ready, Start race > End preliminary > knockouts > Grand Final.
 Adding a late player means cancelling the plan (erases heats and results, keeps players), registering them and planning again.
 
+## New tournament
+Once there is a champion (or the plan is cancelled), press **+ Add new tournament** in the Control tab, tick the returning players and create it. They keep their usernames and passwords. The previous champion is shown as **Reigning champion** until a new one is crowned. Heats, results, bracket, picks, replays and chat from the old tournament are erased. More previous players can be added in the Players tab.
+
+## Editing players
+In the Players tab: **Rename** changes a username (same password), **Disqualify** removes them from the tournament but keeps them listed, **Delete** removes their login.
+
 ## Self-registration
 In the admin Players tab press **Open registration**. The login page then shows a Register card where people choose their own username and password and are logged in straight away. You get a popup and a log entry for each one, and they appear in the Logins list. Press **Close registration** to stop it. Planning the tournament closes it automatically.
 
