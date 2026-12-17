@@ -1,5 +1,23 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>Battle of the Typists</title>
 <meta name="theme-color" content="#130f3d">
+<script>
+/* Mobile-only gate. Phones and tablets run the app; desktop browsers see a notice. /#admin always works everywhere. */
+(function(){
+ var ua=navigator.userAgent||'',uad=navigator.userAgentData;
+ var mUA=/Android|iPhone|iPod|iPad|Mobile|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile/i.test(ua)||!!(uad&&uad.mobile);
+ var ipadOS=/Macintosh/.test(ua)&&navigator.maxTouchPoints>1;
+ var touch=navigator.maxTouchPoints>0&&matchMedia('(pointer:coarse)').matches&&!matchMedia('(any-pointer:fine)').matches;
+ window.__mobile=mUA||ipadOS||touch;
+ window.__touchDecl=!mUA&&(ipadOS||touch);
+ var isAdmin=function(){return location.hash==='#admin'};
+ window.__blocked=!window.__mobile&&!isAdmin();
+ addEventListener('hashchange',function(){if(!window.__mobile&&(isAdmin()===window.__blocked))location.reload()});
+ if(window.__blocked){
+  document.write('<style>html,body{margin:0;height:100%;background:#130f3d;color:#f6f4ff;font:16px/1.5 system-ui,sans-serif}.nm{min-height:100%;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px}.nm div{max-width:420px}.nm h1{font-size:2rem;margin:.2em 0}.nm p{color:#aaa3e6}</style><body><div class="nm"><div><h1>Battle of the Typists</h1><p>This game is made for phones. Open this page in your mobile browser to play or watch.</p></div></div></body>');
+  try{window.stop()}catch(e){}
+ }
+})();
+</script>
 <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=Figtree:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
 :root{--ink:#130f3d;--card:#211b5c;--card2:#2a2275;--line:#453cab;--hi:#35e0ff;--red:#ff5d6c;--green:#3ddc97;--text:#f6f4ff;--mute:#aaa3e6}
@@ -146,6 +164,10 @@ body.racing #race{position:fixed;left:0;right:0;top:var(--vvt,0px);height:var(--
 #lk{position:fixed;inset:0;z-index:50;overflow:auto;background:radial-gradient(80% 45% at 50% 0,#3d30a8,transparent),var(--ink);padding:10px 14px calc(28px + env(safe-area-inset-bottom))}
 #lk>*{max-width:1280px;margin-left:auto;margin-right:auto}
 .lk-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:4px 0 12px}.lk-bar h3{margin:0}
+ #rep{position:fixed;inset:0;z-index:60;background:var(--ink);color:var(--text);overflow:auto;padding:calc(12px + env(safe-area-inset-top,0px)) 12px 0}
+.rpw{max-width:760px;margin:auto}.rph{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.rpt{font:1.05rem/1.7 ui-monospace,monospace;margin-top:6px}.rpt .ok{color:var(--green)}.rpt .no{background:var(--red)}.rpt i{border-left:2px solid var(--hi)}
+.rpc{position:sticky;bottom:0;display:flex;gap:10px;align-items:center;background:var(--ink);padding:10px 0 calc(10px + env(safe-area-inset-bottom,0px))}.rpc input{flex:1;min-width:0}
 .lk-act{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 </style>
 <div id="off" hidden>Reconnecting…</div>
@@ -525,15 +547,34 @@ const empty=t=>`<div class="empty">${t}</div>`;
 
 /* ---------- connection ---------- */
 const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
-const act=(a,x={})=>send({t:'do',a,...x});
+const pending={},drafts={};let seenAt=0,offT,held=false,dirty=false;
+const act=(a,x={})=>{const rid=Date.now().toString(36)+Math.random().toString(36).slice(2,8),m={t:'do',a,...x,rid};pending[rid]={m,at:Date.now()};if(!send(m))note('Reconnecting. This will be sent automatically.')};
+function acked(rid){const p=pending[rid];if(!p)return;delete pending[rid];const m=p.m;
+ for(const id of m.a==='time'||m.a==='postpone'?['t'+m.heat]:m.a==='plan'?['ps','pg']:m.a==='schedule'?['rs','rg']:[])delete drafts[id]}
+function drop(){const o=ws;o.onclose=o.onmessage=o.onopen=null;o.close();lost();connect()}
+function lost(){clearTimeout(offT);offT=setTimeout(()=>{if(!ws||ws.readyState!==1)$('off').hidden=false},1500)}
+function beat(){
+ for(const[k,p]of Object.entries(pending))if(Date.now()-p.at>30000){delete pending[k];note('An action did not go through. Please press it again.')}
+ if(!ws)return;if(Date.now()-seenAt>20000&&ws.readyState<2)return drop();send({t:'ping'})}
+setInterval(beat,7000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)beat()});
+document.addEventListener('input',e=>{const i=e.target;if(i.closest('#page')&&(i.type==='datetime-local'||i.type==='number'))drafts[i.id]=i.value});
+const later=()=>setTimeout(()=>{if(dirty&&!held)draw()},400);
+document.addEventListener('pointerdown',()=>held=true,true);
+for(const n of['pointerup','pointercancel'])document.addEventListener(n,()=>{held=false;later()},true);
+document.addEventListener('focusout',later);
 function go(o){auth=o;sessionStorage.setItem('a',JSON.stringify(o));send(o)}
 function connect(){
- ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
- ws.onopen=()=>{$('off').hidden=true;if(auth)send(auth);if(heat)send({t:'watch',heat})};
- ws.onclose=()=>{$('off').hidden=false;setTimeout(connect,1500)};
+ if(window.__blocked)return;
+ ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+(window.__touchDecl?'/?d=t':''));
+ seenAt=Date.now();
+ ws.onopen=()=>{seenAt=Date.now();$('off').hidden=true;if(auth)send(auth);for(const p of Object.values(pending))send(p.m);if(heat)send({t:'watch',heat})};
+ ws.onclose=()=>{lost();setTimeout(connect,1500)};
  ws.onmessage=e=>{
-  const m=JSON.parse(e.data);
-  if(m.t==='state'){S=m;off=m.now-Date.now();draw()}
+  const m=JSON.parse(e.data);seenAt=Date.now();
+  if(m.t==='ack')return acked(m.rid);
+  if(m.t==='replay')return playReplay(m.d);
+  if(m.t==='state'){if(!m.role&&auth&&S&&S.role)return;S=m;off=m.now-Date.now();draw()}
   else if(m.t==='regok'){if(regTry)go({t:'login',name:regTry.name.trim(),pw:regTry.pw.trim()})}
   else if(m.t==='note')m.big?bigNote(m.m):note(m.m);
   else if(m.t==='reset'){T.value=m.v;prevLen=T.value.length;paint()}
@@ -573,6 +614,9 @@ const finalHeat=()=>S.heats.find(x=>x.final&&!x.ph);
 const finalRacer=()=>{const f=finalHeat();return f&&f.live&&f.players.some(p=>p.id===S.me&&!p.out)};
 function tabsFor(){const t=[...TABS[S.role]];if(finalHeat()&&!finalRacer())t.push(['c','Chat','chat']);return t}
 function draw(){
+ const ae=document.activeElement;
+ if(S&&S.role==='admin'&&ae&&ae.closest('#page')&&(ae.type==='datetime-local'||ae.tagName==='SELECT')){dirty=true;return}
+ dirty=false;
  const keep=[...document.querySelectorAll('#page input')].map(i=>[i.id,i.value]),fid=document.activeElement&&document.activeElement.id;
  $('top').innerHTML=`<div class="brand"><b>BoTTs</b><small>Battle of the Typists</small></div>`+(S&&S.role?`<div class="who"><span class="chip">${esc(S.name)}</span><button onclick="openLook()" aria-label="Typing screen settings">${IC.look}</button><button onclick="logout()" aria-label="Log out">${IC.out}</button></div>`:'');
  if(!S){$('page').innerHTML=empty('Connecting…');return}
@@ -586,6 +630,7 @@ function draw(){
  $('live').innerHTML=L.length?`<div class="strip">${L.map(x=>`<button onclick="watch(${x.id})"><i class="dot"></i>Live · ${esc(x.title)}</button>`).join('')}</div>`:'';
  $('page').innerHTML=({h:home,s:sched,y:picksTab,t:tableTab,b:bracketTab,x:statsTab,c:chatTab,g:control,p:playersTab})[tab]();
  keep.forEach(([id,v])=>{const e=$(id);if(e&&!e.value)e.value=v});
+ for(const[id,v]of Object.entries(drafts)){const e=$(id);if(e)e.value=v}
  if(fid){const e=$(fid);if(e&&e.closest('#page'))e.focus()}
  if(jump){const e=$('m'+jump);if(e){e.scrollIntoView({block:'center'});jump=0}}
  readyModal();tick();if(tab==='c')drawChat();
@@ -616,7 +661,7 @@ function home(){
  else if(S.podium)chips.push(pi>=0?[['Champion','hi'],['Runner-up','ok'],['Third place','ok']][pi]:['Eliminated · '+(lastKo?lastKo.stage:'Preliminary'),'bad']);
  else if(S.ko){if(nextH&&nextH.ko)chips.push(['Qualified'+(S.seed?' · Seed #'+S.seed:''),'ok']);else if(mine.some(x=>x.ko))chips.push(['Eliminated · '+(lastKo?lastKo.stage:''),'bad']);else chips.push(['Eliminated · Preliminary #'+rank,'bad'])}
  else chips.push(['Registered','ok'],[nextH?nextH.title:'Heats complete','']);
- const cell=x=>`<div class="cell" id="m${x.id}">${mcard(x)}${x.live?`<button class="go" onclick="watch(${x.id})">Watch live</button>`:''}</div>`;
+ const cell=x=>`<div class="cell" id="m${x.id}">${mcard(x)}${x.live?`<button class="go" onclick="watch(${x.id})">Watch live</button>`:''}${repBtns(x)}</div>`;
  const my=(S.mine||[]).length?`<h3 class="gh">Your races</h3><div class="card"><div class="trow th" style="grid-template-columns:1fr 56px 60px 60px"><span>Race</span><span>WPM</span><span>Acc %</span><span>Score</span></div>${S.mine.map(r=>`<div class="trow" style="grid-template-columns:1fr 56px 60px 60px"><span>${esc(r.k)}</span><span>${r.f?'–':r.wpm}</span><span>${r.f?'–':r.acc}</span><b>${r.score}</b></div>`).join('')}</div>`:'';
  return `<div class="hero"><small>Welcome</small><h2>${esc(S.name)}</h2><div>${chips.map(c=>`<span class="chip ${c[1]}">${esc(c[0])}</span>`).join('')}</div></div>
  ${nextH?`<h3 class="gh">Your next match</h3><div class="cells">${cell(nextH)}</div>`:lastKo?`<h3 class="gh">Your last match</h3><div class="cells">${cell(lastKo)}</div>`:''}${my}
@@ -654,7 +699,7 @@ function sched(){
  if(!S.heats.length)return empty(A?'No schedule yet. Plan the tournament from the Control tab.':'The schedule has not been published yet');
  const mine=!A&&S.me?S.heats.filter(x=>!x.ph&&x.players.some(p=>p.id===S.me)&&x.status!=='done'):[];
  const gs={};S.heats.filter(x=>!mine.includes(x)).forEach(x=>(gs[x.round+'|'+x.stage]=gs[x.round+'|'+x.stage]||[]).push(x));
- const cell=x=>`<div class="cell${x.id===heat?' focus':''}" id="m${x.id}">${mcard(x)}${A?ctl(x):x.live?`<button class="go" onclick="watch(${x.id})">Watch live</button>`:''}${A?'':pickUI(x)}</div>`;
+ const cell=x=>`<div class="cell${x.id===heat?' focus':''}" id="m${x.id}">${mcard(x)}${A?ctl(x):x.live?`<button class="go" onclick="watch(${x.id})">Watch live</button>`:''}${A?'':pickUI(x)}${repBtns(x)}</div>`;
  const order=a=>[...a].sort((p,q)=>(p.at||9e15)-(q.at||9e15)||p.no-q.no);
  return (mine.length?`<h3 class="gh">Your matches</h3><div class="cells">${order(mine).map(cell).join('')}</div>`:'')+
   Object.keys(gs).sort((a,b)=>parseFloat(a)-parseFloat(b)).map(k=>`<h3 class="gh">${esc(k.split('|')[1])}</h3><div class="cells">${order(gs[k]).map(cell).join('')}</div>`).join('');
@@ -987,5 +1032,30 @@ function party(){
 }
 function closeShow(quiet){sT.forEach(clearTimeout);sT=[];fxRun=0;document.querySelectorAll('.cf').forEach(e=>e.remove());const e=$('show');e.hidden=true;e.innerHTML=''}
 
+/* ---------- replay ---------- */
+const repBtns=x=>(S.reps||[]).filter(r=>r.h===x.id).map(r=>`<button onclick="send({t:'replay',id:'${r.id}'})">▶ Replay race ${r.race}</button>`).join('');
+let RP=null;
+function playReplay(d){
+ closeReplay();
+ d.r.forEach(p=>{let t=0;p.e=[];for(let i=0;i<p.ev.length;i+=3)p.e.push([t+=p.ev[i],p.ev[i+1],p.ev[i+2]])});
+ const end=Math.max(1000,...d.r.map(p=>p.e.length?p.e[p.e.length-1][0]:0));
+ const el=document.createElement('div');el.id='rep';
+ el.innerHTML=`<div class="rpw"><div class="rph"><h2>${esc(d.title)} · race ${d.race}</h2><button onclick="closeReplay()">Close</button></div>${d.r.map((p,i)=>`<div class="card"><div class="rph"><b>${esc(p.name)}${p.out?' (forfeit)':p.place===1?' 🏆':''}</b><small id="rpn${i}"></small></div><div class="rpt" id="rpt${i}"></div></div>`).join('')}<div class="rpc"><button id="rpb" onclick="rpToggle()">Pause</button><input id="rps" type="range" min="0" max="${end}" value="0" aria-label="Replay position" oninput="RP.t=+this.value;rpDraw()"><button onclick="RP.x=RP.x===4?1:RP.x*2;this.textContent=RP.x+'×'">1×</button></div></div>`;
+ document.body.appendChild(el);
+ RP={d,end,t:0,x:1,on:true,last:performance.now()};
+ const step=n=>{if(!RP||RP.d!==d)return;if(RP.on){RP.t=Math.min(end,RP.t+(n-RP.last)*RP.x);$('rps').value=RP.t;rpDraw();if(RP.t>=end)rpSet(false)}RP.last=n;requestAnimationFrame(step)};
+ rpDraw();requestAnimationFrame(step);
+}
+function rpDraw(){
+ const{d,t}=RP,x=d.text;
+ d.r.forEach((p,i)=>{let v='',at=0;for(const[s,del,ins]of p.e){if(s>t)break;v=v.slice(0,v.length-del)+ins;at=s}
+  let ok=0;while(ok<v.length&&v[ok]===x[ok])ok++;
+  const ms=ok===x.length?at:t;
+  $('rpt'+i).innerHTML=`<span class="ok">${esc(x.slice(0,ok))}</span><span class="no">${esc(x.slice(ok,v.length))}</span><i></i>${esc(x.slice(v.length))}`;
+  $('rpn'+i).textContent=(ms>500?Math.round(ok/5/(ms/60000)):0)+' WPM · '+(ms/1000).toFixed(1)+' s'});
+}
+function rpSet(on){RP.on=on;$('rpb').textContent=on?'Pause':'Play'}
+function rpToggle(){if(!RP.on&&RP.t>=RP.end)RP.t=0;rpSet(!RP.on)}
+function closeReplay(){RP=null;$('rep')?.remove()}
 updateSnd();connect();draw();
 </script>

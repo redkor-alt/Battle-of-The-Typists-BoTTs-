@@ -9,7 +9,7 @@ const dec=s=>{try{const b=Buffer.from(s,'base64'),d=crypto.createDecipheriv('aes
 const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
 const r1=v=>+(+v).toFixed(1);
 
-const fresh=()=>({seq:1,players:[],heats:[],results:[],used:[],plan:null,round:0,R:[],fin:[],ko:0,podium:null,prelim:null,muted:[],chatOff:false,picks:{},pn:{},look:null,reg:false});
+const fresh=()=>({seq:1,players:[],heats:[],results:[],used:[],plan:null,round:0,R:[],fin:[],ko:0,podium:null,prelim:null,muted:[],chatOff:false,picks:{},pn:{},reps:[],reps:[],look:null,reg:false});
 let S=fresh(),db,chain=Promise.resolve();
 const live={},calls={};let chat=[],cid=1,logs=[];
 const RN={8:'Round of 16',4:'Quarterfinals',2:'Semifinals'};
@@ -32,10 +32,29 @@ const status=h=>h.ph?'tbd':h.winner||(!h.ko&&(h.done>=3||(h.players.length&&!ali
 function save(){chain=chain.then(()=>db&&db.query('UPDATE botts SET d=$1 WHERE id=1',[JSON.stringify(S)])).catch(e=>console.error('save',e.message))}
 async function init(){
  if(!process.env.DATABASE_URL){console.log('No DATABASE_URL: running in memory only');return}
- const {Pool}=require('pg');db=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false},max:3});
+ const {Pool}=require('pg');db=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false},max:3,keepAlive:true,connectionTimeoutMillis:8000,query_timeout:8000});
+ db.on('error',e=>console.error('db',e.message));
+ await db.query('CREATE TABLE IF NOT EXISTS botts_rep(id text primary key,d text)');
  await db.query('CREATE TABLE IF NOT EXISTS botts(id int primary key,d jsonb)');
  const r=await db.query('SELECT d FROM botts WHERE id=1');
  if(r.rows[0])S=Object.assign(fresh(),r.rows[0].d);else await db.query('INSERT INTO botts VALUES(1,$1)',[JSON.stringify(S)]);
+}
+
+/* ---------- replays: keystroke log, deflated (about 1 KB per racer or less) ---------- */
+const zlib=require('zlib'),mem={};
+function keep(L,rows){
+ const h=L.h,id=h.id+'.'+h.done;
+ const d={id,title:hn(h),race:h.done+1,text:L.text,r:Object.entries(L.r).map(([k,x])=>{const q=rows.find(r=>r.id===+k);return{name:P(+k).name,ev:x.ev,place:q?rows.indexOf(q)+1:0,out:h.out.includes(+k)}})};
+ const z=zlib.deflateSync(JSON.stringify(d)).toString('base64');
+ S.reps.push({id,h:h.id,race:d.race,title:d.title});
+ if(!db)mem[id]=z;else chain=chain.then(()=>db.query('INSERT INTO botts_rep VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET d=$2',[id,z])).catch(e=>{mem[id]=z;console.error('replay',e.message)});
+}
+async function replay(w,id){
+ try{await chain;let z=mem[id];
+  if(!z&&db)z=(await db.query('SELECT d FROM botts_rep WHERE id=$1',[String(id)])).rows[0]?.d;
+  if(!z||!S.reps.some(r=>r.id===id))return send(w,{t:'note',m:'That replay is not available.'});
+  send(w,{t:'replay',d:JSON.parse(zlib.inflateSync(Buffer.from(z,'base64')))});
+ }catch(e){console.error('replay',e.message);send(w,{t:'note',m:'Could not load the replay. Try again.'})}
 }
 
 /* ---------- standings & stats ---------- */
@@ -115,7 +134,7 @@ function plan(m){
 function cancel(){
  for(const id of Object.keys(live)){room(+id,{t:'over',heat:+id,res:[],cancel:1});delete live[id]}
  for(const k of Object.keys(calls))delete calls[k];
- S.heats=[];S.results=[];S.picks={};S.pn={};S.plan=null;S.ko=0;S.round=0;S.R=[];S.fin=[];S.podium=null;S.prelim=null;
+ S.heats=[];S.results=[];S.reps=[];for(const k in mem)delete mem[k];if(db)chain=chain.then(()=>db.query('DELETE FROM botts_rep')).catch(e=>console.error(e.message));S.picks={};S.pn={};S.plan=null;S.ko=0;S.round=0;S.R=[];S.fin=[];S.podium=null;S.prelim=null;
  chat=[];all({t:'chatlog',log:[]});tell('Plan cancelled. All heats, results and the bracket were erased. Players kept.');
 }
 
@@ -197,7 +216,7 @@ function start(h){
  if(!c||alive(h).some(i=>!c.ready[i]||!online(i)))return 'Every player must be called, online and Ready first.';
  delete calls[h.id];h.post=0;
  const L={h,text:passage(S.used,40),at:Date.now()+3000,r:{}};
- for(const id of alive(h))L.r[id]={v:'',pos:0,keys:0,bad:0,end:0,gone:0};
+ for(const id of alive(h))L.r[id]={v:'',ev:[],last:L.at,pos:0,keys:0,bad:0,end:0,gone:0};
  live[h.id]=L;tell(hn(h)+' started');save();room(h.id,snap(L));sync();
 }
 function snap(L,pid){
@@ -213,6 +232,7 @@ function type(w,v){
  let pos=0;while(pos<v.length&&v[pos]===L.text[pos])pos++;
  if(v.length-c>20||pos>(now-L.at)/1000*20+8)return send(w,{t:'reset',v:x.v});
  for(let i=c;i<v.length;i++){x.keys++;if(v[i]!==L.text[i])x.bad++}
+ x.ev.push(now-x.last,x.v.length-c,v.slice(c));x.last=now;
  x.v=v;x.pos=pos;if(v===L.text)x.end=now;
 }
 function finish(L){
@@ -224,6 +244,7 @@ function finish(L){
  rows.sort((a,b)=>(a.end||Infinity)-(b.end||Infinity)||b.pos-a.pos);
  rows.forEach(r=>S.results.push({p:r.id,h:h.id,race:h.done,wpm:r.wpm,acc:r.acc,score:r.score,ko:h.ko?1:0,chars:r.pos,t:r.t}));
  for(const id of h.out)S.results.push({p:id,h:h.id,race:h.done,wpm:0,acc:0,score:0,ko:h.ko?1:0,chars:0,t:null,f:1});
+ if(h.ko&&LV[h.name]>=3)try{keep(L,rows)}catch(e){console.error('replay',e.message)}
  h.done++;delete live[h.id];
  settle(h,rows.map(r=>r.id));
  save();
@@ -234,7 +255,7 @@ function finish(L){
 }
 setInterval(()=>{
  const now=Date.now();
- for(const L of Object.values(live)){
+ for(const L of Object.values(live))try{
   const h=L.h;
   for(const[k,x]of Object.entries(L.r)){
    const id=+k;if(x.end||h.out.includes(id))continue;
@@ -244,7 +265,7 @@ setInterval(()=>{
   room(h.id,snap(L));
   const left=Object.entries(L.r).filter(([k])=>!h.out.includes(+k)),ended=left.filter(([,x])=>x.end).length;
   if((h.ko&&left.length<2)||(now>L.at&&(now-L.at>150000||ended>=(h.final?Math.min(2,left.length):h.ko?1:left.length))))finish(L);
- }
+ }catch(e){console.error('race',e)}
 },250);
 
 /* ---------- chat ---------- */
@@ -318,7 +339,7 @@ function base(){
  const st=stats(),pod=S.podium?.map(i=>P(i).name);
  return{t:'state',now:Date.now(),ko:S.ko,plan:S.plan,qual:qualN(S.players.filter(p=>!p.dq).length),
   chat:chatOpen()&&!S.chatOff,chatOff:!!S.chatOff,podium:pod,champ:pod&&st.players.find(x=>x.name===pod[0]),
-  standings:standings(),stats:st,heats:S.heats.map(hv),emoji:EMOJI,pred:predictors(),look:S.look||null,reg:!!S.reg&&!S.plan};
+  standings:standings(),stats:st,heats:S.heats.map(hv),emoji:EMOJI,reps:S.reps,pred:predictors(),look:S.look||null,reg:!!S.reg&&!S.plan};
 }
 function extra(w){
  const x={role:w.role||'',me:w.pid||0,name:chatName(w)||''};
@@ -328,10 +349,10 @@ function extra(w){
  return x;
 }
 function send(w,o){if(w.readyState===1)w.send(typeof o==='string'?o:JSON.stringify(o))}
-const all=o=>wss.clients.forEach(w=>send(w,o));
+const all=o=>wss.clients.forEach(w=>(w.mob||w.role==='admin')&&send(w,o));
 function sync(){
  const b=JSON.stringify(base()).slice(0,-1);
- wss.clients.forEach(w=>{if(w.readyState!==1)return;const xs=JSON.stringify(extra(w));w.send(b+(xs.length>2?','+xs.slice(1):'}'))});
+ wss.clients.forEach(w=>{if(w.readyState!==1||(!w.mob&&w.role!=='admin'))return;const xs=JSON.stringify(extra(w));w.send(b+(xs.length>2?','+xs.slice(1):'}'))});
 }
 const room=(hid,o)=>wss.clients.forEach(w=>(w.heat===hid||(w.pid&&H(hid)?.players.includes(w.pid)))&&send(w,o));
 
@@ -417,16 +438,22 @@ const srv=http.createServer((q,r)=>{
 });
 const wss=new WebSocketServer({noServer:true,maxPayload:4096});
 srv.on('upgrade',(q,s,h)=>wss.handleUpgrade(q,s,h,w=>wss.emit('connection',w,q)));
-const tries=new Map();
+const tries=new Map(),seen=new Set();
 const blocked=ip=>{const t=tries.get(ip);return !!t&&t.until>Date.now()};
 const strike=ip=>{const t=tries.get(ip)||{n:0,until:0,at:0};t.at=Date.now();if(++t.n>=5){t.until=Date.now()+300000;t.n=0}tries.set(ip,t)};
 setInterval(()=>{const now=Date.now();for(const[k,t]of tries)if(now-t.at>900000)tries.delete(k)},600000).unref();
 wss.on('connection',(w,q)=>{
+ w.mob=/Android|iPhone|iPod|iPad|Mobile|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile/i.test((q&&q.headers['user-agent'])||'')||/[?&]d=t\b/.test((q&&q.url)||'');
  w.fails=0;w.ip=String((q&&q.headers['x-forwarded-for'])||(q&&q.socket.remoteAddress)||'').split(',')[0].trim();
- send(w,JSON.stringify(Object.assign(JSON.parse(JSON.stringify(base())),extra(w))));
- w.on('message',raw=>{
+ if(w.mob)send(w,JSON.stringify(Object.assign(JSON.parse(JSON.stringify(base())),extra(w))));
+ w.on('error',e=>console.error('socket',e.message));
+ w.on('message',raw=>{try{
   let m;try{m=JSON.parse(raw)}catch{return}
   if(!m||typeof m!=='object')return;
+  if(m.t==='ping')return send(w,{t:'pong'});
+  if(!w.mob&&w.role!=='admin'&&m.t!=='admin')return;
+  if(!w.mob&&w.role==='admin'&&!['admin','do','chat','react','watch','replay'].includes(m.t))return;
+  if(m.t==='replay'){const now=Date.now();if(!w.role||now-(w.lv||0)<500)return;w.lv=now;return replay(w,m.id)}
   if(m.t==='type')return type(w,m.v);
   if(m.t==='watch'){w.heat=+m.heat||0;const L=live[w.heat];if(L)send(w,snap(L));return}
   if(m.t==='register'){
@@ -456,14 +483,19 @@ wss.on('connection',(w,q)=>{
    else{w.role='guest';w.name=n;w.pid=0}}
   if(m.t==='do'){
    if(w.role!=='admin')return;
+   const rid=String(m.rid||''),ack=()=>rid&&chain.then(()=>send(w,{t:'ack',rid}));
+   if(rid&&seen.has(rid))return ack();
    const before=logs[0];err=admin(m);
+   if(rid){seen.add(rid);if(seen.size>500)seen.delete(seen.values().next().value);ack()}
    if(!err&&logs[0]&&logs[0]!==before)send(w,{t:'note',m:logs[0].m})}
   if(bad){send(w,{t:'authfail'});if(++w.fails>=5)return w.terminate()}
   if(['admin','login','guest'].includes(m.t)&&w.role&&!err)send(w,{t:'chatlog',log:racingFinalist(w)?[]:chat});
   if(err)send(w,{t:'note',m:err});
   sync();
- });
+ }catch(e){console.error('message',e);send(w,{t:'note',m:'That action hit a server error.'})}});
 });
+process.on('uncaughtException',e=>console.error('uncaught',e));
+process.on('unhandledRejection',e=>console.error('unhandled',e));
 function warnings(){
  const w=[];
  if(process.env.DATABASE_URL&&!process.env.SECRET)w.push('SECRET is not set. Set a long random SECRET before players register; it encrypts player passwords and must never change afterwards.');
